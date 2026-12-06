@@ -6,7 +6,7 @@
     "min_speed": 70,
     "max_speed": 100,
     "log_file": "runtime/logs/fan_control.log",
-    "log_max_bytes": 5000,
+    "log_max_bytes": 200000,
     "log_backup_count": 1,
     "subprocess_timeout": 10,
     "hysteresis_degrees": 3,
