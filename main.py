@@ -68,9 +68,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "spike_threshold": 15,
     "max_consecutive_failures": 10,
     "driver_check_interval_seconds": 60,
-    "fan_heartbeat_seconds": 30,
+    "fan_heartbeat_seconds": 10,
     "adaptive_sleep_error_seconds": 3,
-    "adaptive_sleep_cool_seconds": 10,
+    "adaptive_sleep_cool_seconds": 5,
     "adaptive_sleep_warm_seconds": 5,
     "adaptive_sleep_hot_seconds": 3,
     "adaptive_sleep_cool_margin": 10,
@@ -979,7 +979,7 @@ class FanController:
         high = self.config.get("high_temp", 60)
         cool_margin = self.config.get("adaptive_sleep_cool_margin", 10)
         error_sleep = self.config.get("adaptive_sleep_error_seconds", 3)
-        cool_sleep = self.config.get("adaptive_sleep_cool_seconds", 10)
+        cool_sleep = self.config.get("adaptive_sleep_cool_seconds", 5)
         warm_sleep = self.config.get("adaptive_sleep_warm_seconds", 5)
         hot_sleep = self.config.get("adaptive_sleep_hot_seconds", 3)
         if temp is None or temp <= 0:
@@ -998,7 +998,7 @@ class FanController:
         max_failures = self.config.get("max_consecutive_failures", 10)
         notify_enabled = self.config.get("enable_notifications", False)
         try:
-            heartbeat_seconds = float(self.config.get("fan_heartbeat_seconds", 30))
+            heartbeat_seconds = float(self.config.get("fan_heartbeat_seconds", 10))
         except (TypeError, ValueError):
             heartbeat_seconds = 30.0
         self.running = True

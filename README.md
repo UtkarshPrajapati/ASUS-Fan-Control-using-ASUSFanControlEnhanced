@@ -159,9 +159,9 @@ if `config.json` is missing, incomplete, or invalid JSON.
     "spike_threshold": 15,
     "max_consecutive_failures": 10,
     "driver_check_interval_seconds": 60,
-    "fan_heartbeat_seconds": 30,
+    "fan_heartbeat_seconds": 10,
     "adaptive_sleep_error_seconds": 3,
-    "adaptive_sleep_cool_seconds": 10,
+    "adaptive_sleep_cool_seconds": 5,
     "adaptive_sleep_warm_seconds": 5,
     "adaptive_sleep_hot_seconds": 3,
     "adaptive_sleep_cool_margin": 10,
@@ -195,7 +195,7 @@ if `config.json` is missing, incomplete, or invalid JSON.
 | `driver_check_interval_seconds` | `60` | How often (seconds) to re-check the ASUS driver version when temps read 0. |
 | `min_speed` | `70` | **Hard fan floor.** No profile, curve, or code path may command less than this. |
 | `max_speed` | `100` | Hard fan ceiling. |
-| `fan_heartbeat_seconds` | `30` | Re-send the current speed every N seconds even if unchanged, to recover from EC resets (sleep/wake, AC plug/unplug). `0` disables. |
+| `fan_heartbeat_seconds` | `10` | Re-send the current speed every N seconds even if unchanged, to recover from EC resets (sleep/wake, AC plug/unplug). `0` disables. |
 
 ### Runtime folders
 
@@ -239,7 +239,7 @@ Recommended configuration for this use case:
 {
     "min_speed": 70,
     "max_speed": 100,
-    "fan_heartbeat_seconds": 30,
+    "fan_heartbeat_seconds": 10,
     "profile": "curve",
     "curve": [[0, 70], [40, 70], [60, 100]]
 }
