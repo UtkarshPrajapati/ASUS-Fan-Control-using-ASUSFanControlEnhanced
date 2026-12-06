@@ -1000,7 +1000,7 @@ class FanController:
         try:
             heartbeat_seconds = float(self.config.get("fan_heartbeat_seconds", 10))
         except (TypeError, ValueError):
-            heartbeat_seconds = 30.0
+            heartbeat_seconds = 10.0
         self.running = True
 
         # Wall-clock bookkeeping so we can detect a resume from sleep/hibernate
