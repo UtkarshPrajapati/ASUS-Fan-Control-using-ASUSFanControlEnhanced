@@ -307,7 +307,7 @@ class SafeRotatingFileHandler(RotatingFileHandler):
 
 def setup_logger(
     log_file: str = "runtime/logs/fan_control.log",
-    max_bytes: int = 5000,
+    max_bytes: int = 200000,
     backup_count: int = 1,
     console_output: bool = True,
 ) -> logging.Logger:
@@ -1004,9 +1004,13 @@ class FanController:
         self.running = True
 
         # Wall-clock bookkeeping so we can detect a resume from sleep/hibernate
-        # (where the EC commonly forgets our fan setting).
+        # (where the EC commonly forgets our fan setting). Keep this on
+        # time.time(): it must observe suspend time.
         last_loop_start = time.time()
-        last_forced_apply = time.time()
+
+        # Heartbeat bookkeeping is on time.monotonic(): it is immune to NTP /
+        # manual clock steps. Never mix this with time.time() values.
+        last_forced_apply_mono = time.monotonic()
 
         self.logger.info("Fan control loop started.")
         self._update_runtime_state(status_message="Fan control loop started.")
@@ -1028,7 +1032,7 @@ class FanController:
                     self.set_fan_speed(
                         self._fan_speed_floor() or 100, force=True
                     )
-                    last_forced_apply = now
+                    last_forced_apply_mono = time.monotonic()
                 last_loop_start = now
 
                 raw_temp = self.get_cpu_temp()
@@ -1123,13 +1127,13 @@ class FanController:
                 # the EC can silently drop the fan (sleep/wake, AC plug/unplug).
                 force_now = (
                     heartbeat_seconds > 0
-                    and (time.time() - last_forced_apply) >= heartbeat_seconds
+                    and (time.monotonic() - last_forced_apply_mono) >= heartbeat_seconds
                 )
                 success = self.set_fan_speed(fan_speed, force=force_now)
                 # Only restart the heartbeat clock when the forced command
                 # actually succeeded; otherwise retry on the next iteration.
                 if force_now and success:
-                    last_forced_apply = time.time()
+                    last_forced_apply_mono = time.monotonic()
                 if not success:
                     self.logger.error("Failed to apply fan speed setting.")
 
@@ -1146,7 +1150,7 @@ class FanController:
                             f"{fan_speed}%. Re-applying fan speed."
                         )
                         if self.set_fan_speed(fan_speed, force=True):
-                            last_forced_apply = time.time()
+                            last_forced_apply_mono = time.monotonic()
                         current_fan_speeds = self.get_current_fan_speeds()
 
                 temp_display = f"{raw_temp}C" if raw_temp is not None else "Unknown"

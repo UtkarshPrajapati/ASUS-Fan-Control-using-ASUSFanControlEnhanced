@@ -28,7 +28,7 @@ A Python script to dynamically control ASUS laptop fan speeds based on CPU tempe
 
 ## Prerequisites
 
-1. **Python 3.8+** installed and on PATH.
+1. **Python 3.9+** installed and on PATH.
 2. **`AsusFanControl.exe`** -- included in `runtime/bin/` along with its companion files.
 
 ### Optional dependencies (Recommended)
@@ -317,7 +317,7 @@ fanlog.bat
 4. **Spike Check** -- if the temperature jumped by more than `spike_threshold` degrees since the last reading, fans go to 100% immediately.
 5. **Decide Speed** -- interpolates along the active fan curve to find the target speed, then clamps it to `[min_speed, max_speed]`.
 6. **Hysteresis** -- if the new target is lower than the current setting, only decrease if the temperature has dropped by at least `hysteresis_degrees`.
-7. **Set Speed** -- calls `AsusFanControl.exe --set-fan-speeds=<N>` only when the target differs from the current setting.
+7. **Set Speed** -- calls `AsusFanControl.exe --set-fan-speeds=<N>` when the target differs from the current setting, and re-sends it every `fan_heartbeat_seconds` as a heartbeat even when unchanged.
 8. **Log & Sleep** -- logs the current state and sleeps for an adaptive duration.
 9. **Repeat** until stopped.
 
