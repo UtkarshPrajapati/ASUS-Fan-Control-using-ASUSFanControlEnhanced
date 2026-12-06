@@ -3,7 +3,7 @@
     "tool_executable": "runtime/bin/AsusFanControl.exe",
     "low_temp": 20,
     "high_temp": 60,
-    "min_speed": 10,
+    "min_speed": 70,
     "max_speed": 100,
     "log_file": "runtime/logs/fan_control.log",
     "log_max_bytes": 5000,
@@ -14,6 +14,7 @@
     "spike_threshold": 15,
     "max_consecutive_failures": 10,
     "driver_check_interval_seconds": 60,
+    "fan_heartbeat_seconds": 30,
     "adaptive_sleep_error_seconds": 3,
     "adaptive_sleep_cool_seconds": 10,
     "adaptive_sleep_warm_seconds": 5,
@@ -30,8 +31,8 @@
     "console_visible_on_start": false,
     "console_maximized": true,
     "auto_rollback_driver": true,
-    "profile": "balanced",
-    "curve": null,
+    "profile": "curve",
+    "curve": [[0, 70], [40, 70], [60, 100]],
     "enable_tray": true,
     "enable_notifications": false
 }

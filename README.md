@@ -5,6 +5,7 @@ A Python script to dynamically control ASUS laptop fan speeds based on CPU tempe
 ## Features
 
 - **Dynamic Fan Control** -- adjusts fan speed using configurable multi-point curves with linear interpolation between waypoints.
+- **Hard Fan Floor** -- `min_speed` is enforced everywhere (profiles included), with a periodic heartbeat and resume/stall recovery so the EC cannot silently drop the fans to 0 RPM.
 - **Preset Profiles** -- choose between *Silent*, *Balanced*, and *Performance* fan curves, or define your own custom curve.
 - **Temperature Smoothing** -- uses a rolling average over the last N readings to reduce noise from transient spikes.
 - **Hysteresis** -- resists decreasing fan speed until the temperature drops by a configurable margin, preventing oscillation.
@@ -147,7 +148,7 @@ if `config.json` is missing, incomplete, or invalid JSON.
     "tool_executable": "runtime/bin/AsusFanControl.exe",
     "low_temp": 20,
     "high_temp": 60,
-    "min_speed": 10,
+    "min_speed": 70,
     "max_speed": 100,
     "log_file": "runtime/logs/fan_control.log",
     "log_max_bytes": 5000,
@@ -158,6 +159,7 @@ if `config.json` is missing, incomplete, or invalid JSON.
     "spike_threshold": 15,
     "max_consecutive_failures": 10,
     "driver_check_interval_seconds": 60,
+    "fan_heartbeat_seconds": 30,
     "adaptive_sleep_error_seconds": 3,
     "adaptive_sleep_cool_seconds": 10,
     "adaptive_sleep_warm_seconds": 5,
@@ -191,6 +193,9 @@ if `config.json` is missing, incomplete, or invalid JSON.
 | `dashboard_*` | various | Size, position margins, and refresh rate for the live dashboard window. |
 | `adaptive_sleep_*` | various | Poll intervals (seconds) for cool, warm, hot, and error temperature ranges. |
 | `driver_check_interval_seconds` | `60` | How often (seconds) to re-check the ASUS driver version when temps read 0. |
+| `min_speed` | `70` | **Hard fan floor.** No profile, curve, or code path may command less than this. |
+| `max_speed` | `100` | Hard fan ceiling. |
+| `fan_heartbeat_seconds` | `30` | Re-send the current speed every N seconds even if unchanged, to recover from EC resets (sleep/wake, AC plug/unplug). `0` disables. |
 
 ### Runtime folders
 
@@ -208,6 +213,44 @@ Set `"curve"` to a list of `[temperature, speed%]` waypoints. This overrides the
 ```
 
 Temperatures between waypoints are linearly interpolated. Below the first point the speed is clamped to the first value; above the last point it is clamped to the last value.
+
+### Fan safety floor (BSOD protection)
+
+Some ASUS motherboards require constant airflow; if the fans stop or spin too
+slowly the machine can BSOD. The controller therefore treats `min_speed` as a
+**hard floor**, not a suggestion:
+
+- Every command is clamped to `[min_speed, max_speed]` inside `set_fan_speed()`,
+  so even switching to the *Silent* profile from the tray cannot go below it.
+- `decide_fan_speed()` clamps its result too, covering custom curves and the
+  built-in profiles.
+- The floor is applied **before** startup validation / driver probing, so fans
+  spin up immediately at boot instead of waiting for PowerShell/WMI.
+- `fan_heartbeat_seconds` re-sends the speed periodically, and the loop detects
+  sleep/hibernate resume and forces a re-apply — both guard against the EC
+  silently resetting the fans to auto/0 RPM.
+- If reported RPM reads 0 while the target is non-zero, the speed is re-applied
+  immediately.
+- If a temperature read fails, the fans are forced to 100% rather than left as-is.
+
+Recommended configuration for this use case:
+
+```json
+{
+    "min_speed": 70,
+    "max_speed": 100,
+    "fan_heartbeat_seconds": 30,
+    "profile": "curve",
+    "curve": [[0, 70], [40, 70], [60, 100]]
+}
+```
+
+This holds a constant 70% up to 40 °C, then ramps linearly to 100% at 60 °C.
+
+The scheduled tasks are also registered with automatic restart (and the tray
+launcher supervises its Python process) so a crash does not leave the fans
+unmanaged. If you choose **Quit** from the tray, the headless core task is
+started again so fan control continues.
 
 ### Preset profiles
 
@@ -272,7 +315,7 @@ fanlog.bat
 2. **Read Temperature** -- calls `AsusFanControl.exe --get-cpu-temp` and parses the output.
 3. **Smooth** -- adds the reading to a rolling window and computes the average.
 4. **Spike Check** -- if the temperature jumped by more than `spike_threshold` degrees since the last reading, fans go to 100% immediately.
-5. **Decide Speed** -- interpolates along the active fan curve to find the target speed.
+5. **Decide Speed** -- interpolates along the active fan curve to find the target speed, then clamps it to `[min_speed, max_speed]`.
 6. **Hysteresis** -- if the new target is lower than the current setting, only decrease if the temperature has dropped by at least `hysteresis_degrees`.
 7. **Set Speed** -- calls `AsusFanControl.exe --set-fan-speeds=<N>` only when the target differs from the current setting.
 8. **Log & Sleep** -- logs the current state and sleeps for an adaptive duration.

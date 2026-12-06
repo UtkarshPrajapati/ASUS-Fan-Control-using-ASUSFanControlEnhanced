@@ -57,7 +57,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "tool_executable": "runtime/bin/AsusFanControl.exe",
     "low_temp": 20,
     "high_temp": 60,
-    "min_speed": 10,
+    "min_speed": 70,
     "max_speed": 100,
     "log_file": "runtime/logs/fan_control.log",
     "log_max_bytes": 5000,
@@ -68,6 +68,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "spike_threshold": 15,
     "max_consecutive_failures": 10,
     "driver_check_interval_seconds": 60,
+    "fan_heartbeat_seconds": 30,
     "adaptive_sleep_error_seconds": 3,
     "adaptive_sleep_cool_seconds": 10,
     "adaptive_sleep_warm_seconds": 5,
@@ -638,6 +639,43 @@ class FanController:
                 "updated_ts": self.last_updated_ts,
             }
 
+    def _fan_speed_floor(self) -> int:
+        """Return the hard minimum fan percentage (config ``min_speed``).
+
+        This is a safety floor: no code path -- not a profile switch, not a
+        spike recovery, not a stale curve -- is ever allowed to command a fan
+        speed below this value.
+        """
+        try:
+            value = int(self.config.get("min_speed", 0))
+        except (TypeError, ValueError):
+            value = 0
+        return max(0, min(100, value))
+
+    def _fan_speed_ceiling(self) -> int:
+        """Return the maximum fan percentage, never below the floor."""
+        try:
+            value = int(self.config.get("max_speed", 100))
+        except (TypeError, ValueError):
+            value = 100
+        return max(self._fan_speed_floor(), min(100, value))
+
+    def apply_startup_floor(self) -> None:
+        """Apply the safety floor as early as possible during startup.
+
+        Called before validation so fans spin up even if the temperature read
+        or the driver probe is slow/failing.
+        """
+        floor = self._fan_speed_floor()
+        if floor <= 0:
+            return
+        if self.set_fan_speed(floor, force=True):
+            self.logger.info(f"Startup safety: fan floor applied at {floor}%.")
+        else:
+            self.logger.error(
+                f"Could not apply startup fan floor ({floor}%) -- will keep retrying in the control loop."
+            )
+
     def _resolve_executable_invocation(self) -> str:
         """Resolve which executable path should be used for subprocess calls."""
         if self._configured_executable_path.exists():
@@ -850,9 +888,17 @@ class FanController:
             self.logger.error(f"Error parsing fan speeds from output: '{output}'")
             return None
 
-    def set_fan_speed(self, percentage: int) -> bool:
-        """Set the fan speed. Only issues the command if the value changed (B4)."""
-        if self.current_set_fan_percentage == percentage:
+    def set_fan_speed(self, percentage: int, force: bool = False) -> bool:
+        """Set the fan speed. Only issues the command if the value changed (B4).
+
+        The requested value is always clamped to ``[min_speed, max_speed]``.
+        ``force=True`` re-sends the command even when the cached value matches,
+        which is required to recover fans after an EC reset (sleep/wake, AC
+        plug/unplug) or to refresh them periodically as a heartbeat.
+        """
+        percentage = max(self._fan_speed_floor(), min(self._fan_speed_ceiling(), int(percentage)))
+
+        if not force and self.current_set_fan_percentage == percentage:
             self.logger.info(f"Fan speed already at {percentage}%, no change needed.")
             return True
 
@@ -903,7 +949,8 @@ class FanController:
             if temp_drop < hysteresis:
                 target = self.current_set_fan_percentage
 
-        return max(0, min(100, target))
+        # Safety floor / ceiling clamp (applies to every profile and curve).
+        return max(self._fan_speed_floor(), min(self._fan_speed_ceiling(), target))
 
     # -- Temperature smoothing & spike detection -----------------------------
 
@@ -950,13 +997,40 @@ class FanController:
         """Main control loop."""
         max_failures = self.config.get("max_consecutive_failures", 10)
         notify_enabled = self.config.get("enable_notifications", False)
+        try:
+            heartbeat_seconds = float(self.config.get("fan_heartbeat_seconds", 30))
+        except (TypeError, ValueError):
+            heartbeat_seconds = 30.0
         self.running = True
+
+        # Wall-clock bookkeeping so we can detect a resume from sleep/hibernate
+        # (where the EC commonly forgets our fan setting).
+        last_loop_start = time.time()
+        last_forced_apply = time.time()
 
         self.logger.info("Fan control loop started.")
         self._update_runtime_state(status_message="Fan control loop started.")
 
         while self.running:
             try:
+                now = time.time()
+                # A normal iteration sleeps at most ~10 s, but a driver probe can
+                # add up to ~15 s. A gap well beyond that means the machine was
+                # suspended; force everything back on.
+                if now - last_loop_start > 45:
+                    self.logger.warning(
+                        f"Resume detected (loop gap {(now - last_loop_start):.0f}s). "
+                        "Re-applying fan floor and resetting temperature history."
+                    )
+                    self.temp_history.clear()
+                    self.previous_temp = None
+                    self.current_set_fan_percentage = None
+                    self.set_fan_speed(
+                        self._fan_speed_floor() or 100, force=True
+                    )
+                    last_forced_apply = now
+                last_loop_start = now
+
                 raw_temp = self.get_cpu_temp()
                 smoothed_temp: Optional[int] = None
                 status_message = "Running normally."
@@ -1044,13 +1118,37 @@ class FanController:
                             f"Safety: fan set to 100%."
                         )
 
-                # Set fan speed and check result (B4)
-                success = self.set_fan_speed(fan_speed)
+                # Set fan speed and check result (B4).
+                # Periodically force a re-apply even if the cached value matches:
+                # the EC can silently drop the fan (sleep/wake, AC plug/unplug).
+                force_now = (
+                    heartbeat_seconds > 0
+                    and (time.time() - last_forced_apply) >= heartbeat_seconds
+                )
+                success = self.set_fan_speed(fan_speed, force=force_now)
+                # Only restart the heartbeat clock when the forced command
+                # actually succeeded; otherwise retry on the next iteration.
+                if force_now and success:
+                    last_forced_apply = time.time()
                 if not success:
                     self.logger.error("Failed to apply fan speed setting.")
 
                 # Log status
                 current_fan_speeds = self.get_current_fan_speeds()
+
+                # Verify the fans are actually spinning. If the EC reset them
+                # to 0 RPM while we wanted a non-zero speed, re-apply at once.
+                if fan_speed > 0 and current_fan_speeds:
+                    rpms = [int(x) for x in re.findall(r"\d+", current_fan_speeds)]
+                    if rpms and any(rpm == 0 for rpm in rpms):
+                        self.logger.warning(
+                            f"Stalled fan detected ({current_fan_speeds}) while target was "
+                            f"{fan_speed}%. Re-applying fan speed."
+                        )
+                        if self.set_fan_speed(fan_speed, force=True):
+                            last_forced_apply = time.time()
+                        current_fan_speeds = self.get_current_fan_speeds()
+
                 temp_display = f"{raw_temp}C" if raw_temp is not None else "Unknown"
                 fan_display = current_fan_speeds if current_fan_speeds else "Unknown"
                 self.logger.info(
@@ -1176,11 +1274,25 @@ def main() -> None:
     # Create controller
     controller = FanController(config, logger)
 
+    # Apply the safety floor *before* validation. Validation performs a
+    # temperature read and a driver probe (PowerShell/WMI), which can take up
+    # to ~15 s; this laptop needs airflow long before that finishes.
+    controller.apply_startup_floor()
+
     # Startup validation (B1)
     if not args.skip_validation:
         if not controller.validate_exe():
-            logger.critical("Startup validation failed. Exiting.")
-            sys.exit(1)
+            # Do NOT exit: a transient timeout or a driver hiccup must not leave
+            # the fans unmanaged. The control loop keeps retrying and falls back
+            # to 100% whenever a temperature read fails.
+            logger.critical(
+                "Startup validation failed. Continuing in degraded safety mode "
+                "(fans will be forced high and commands retried)."
+            )
+            send_notification(
+                "Startup Validation Failed",
+                "AsusFanControl.exe did not validate. Running in degraded safety mode.",
+            )
 
     # System tray mode (F1) only works with an interactive desktop.
     tray_requested = bool(config.get("enable_tray"))

@@ -85,6 +85,11 @@ switch ($Action) {
             DontStopIfGoingOnBatteries = $true
             ExecutionTimeLimit         = ([TimeSpan]::Zero)
             StartWhenAvailable         = $true
+            # Safety: if the controller crashes, revive it. Combined with the
+            # safety floor in main.py, a crash can only leave a short gap.
+            RestartCount               = 999
+            RestartInterval            = (New-TimeSpan -Minutes 1)
+            MultipleInstances          = "IgnoreNew"
         }
         try {
             $TaskSettings = New-ScheduledTaskSettingsSet @settingsParams -Compatibility Win8
@@ -124,7 +129,10 @@ switch ($Action) {
             -AllowStartIfOnBatteries `
             -DontStopIfGoingOnBatteries `
             -ExecutionTimeLimit ([TimeSpan]::Zero) `
-            -StartWhenAvailable
+            -StartWhenAvailable `
+            -RestartCount 999 `
+            -RestartInterval (New-TimeSpan -Minutes 1) `
+            -MultipleInstances IgnoreNew
 
         $TrayPrincipal = New-ScheduledTaskPrincipal `
             -UserId $UserId `
